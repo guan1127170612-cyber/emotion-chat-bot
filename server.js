@@ -1,19 +1,28 @@
+
 import "dotenv/config";
 import express from "express";
-import OpenAI from "openai";
+import { GoogleGenAI } from "@google/genai";
 import rateLimit from "express-rate-limit";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
+
 app.set("trust proxy", 1);
 app.use(express.json({ limit: "12mb" }));
 app.use(express.static(path.join(__dirname, "public")));
+
 app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "index.html"));
 });
-app.use("/api/", rateLimit({ windowMs: 60_000, limit: 15, standardHeaders: true, legacyHeaders: false }));
+
+app.use("/api/", rateLimit({
+  windowMs: 60_000,
+  limit: 15,
+  standardHeaders: true,
+  legacyHeaders: false
+}));
 
 const SYSTEM_PROMPT = `
 你是一名专业的情感聊天分析与自动回复助手。必须以用户提供的《情感课程》为核心方法，不随意偏离。
@@ -52,37 +61,110 @@ const SYSTEM_PROMPT = `
 根据可能回复给出简短接话思路。
 `;
 
-const client = process.env.OPENAI_API_KEY
-  ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+const apiKey = process.env.GEMINI_API_KEY;
+
+const client = apiKey
+  ? new GoogleGenAI({ apiKey })
   : null;
 
 app.post("/api/analyze", async (req, res) => {
   try {
-    if (!client) return res.status(503).json({ error: "服务尚未配置 API Key。请在服务器环境变量中设置 OPENAI_API_KEY。" });
+    if (!client) {
+      return res.status(503).json({
+        error: "服务尚未配置 Gemini API Key，请检查 GEMINI_API_KEY。"
+      });
+    }
+
     const { message, imageData, history } = req.body || {};
+
     if ((!message || !String(message).trim()) && !imageData) {
-      return res.status(400).json({ error: "请粘贴聊天内容，或上传聊天截图。" });
+      return res.status(400).json({
+        error: "请粘贴聊天内容，或上传聊天截图。"
+      });
     }
 
-    const content = [];
-    const context = Array.isArray(history) ? history.slice(-12).map(x => String(x).slice(0, 3000)).join("\n") : "";
-    const prompt = `请分析下面的聊天内容，并按指定格式输出。\n\n${context ? "此前上下文：\n" + context + "\n\n" : ""}本次聊天内容：\n${String(message || "请识别截图中的聊天内容并分析。").slice(0, 10000)}`;
-    content.push({ type: "input_text", text: prompt });
-    if (imageData && typeof imageData === "string" && imageData.startsWith("data:image/")) {
-      content.push({ type: "input_image", image_url: imageData });
+    const context = Array.isArray(history)
+      ? history.slice(-12)
+          .map(x => String(x).slice(0, 3000))
+          .join("\n")
+      : "";
+
+    const prompt = `请分析下面的聊天内容，并按指定格式输出。
+
+${context ? "此前上下文：\n" + context + "\n\n" : ""}
+本次聊天内容：
+${String(message || "请识别截图中的聊天内容并分析。").slice(0, 10000)}`;
+
+    const contents = [{ text: prompt }];
+
+    if (
+      imageData &&
+      typeof imageData === "string" &&
+      imageData.startsWith("data:image/")
+    ) {
+      const match = imageData.match(
+        /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/
+      );
+
+      if (!match) {
+        return res.status(400).json({
+          error: "图片格式不正确，请重新上传截图。"
+        });
+      }
+
+      contents.push({
+        inlineData: {
+          mimeType: match[1],
+          data: match[2]
+        }
+      });
     }
 
-    const response = await client.responses.create({
-      model: process.env.OPENAI_MODEL || "gpt-6.3-astra",
-      instructions: SYSTEM_PROMPT,
-      input: [{ role: "user", content }]
+    const response = await client.models.generateContent({
+      model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
+      contents,
+      config: {
+        systemInstruction: SYSTEM_PROMPT,
+        maxOutputTokens: 4096
+      }
     });
-    res.json({ result: response.output_text || "暂时没有生成文本，请重试。" });
+
+    const result = response.text || "";
+
+    if (!result.trim()) {
+      throw new Error("Gemini 返回了空内容");
+    }
+
+    res.json({ result });
+
   } catch (err) {
-    console.error("analysis_error", err?.message || err);
-    res.status(500).json({ error: "分析暂时失败，请稍后重试。请检查服务器日志和 API 配置。" });
+    console.error("gemini_analysis_error", {
+      message: err?.message || String(err),
+      status: err?.status || err?.statusCode
+    });
+
+    const status = Number(err?.status || err?.statusCode);
+
+    if (status === 429) {
+      return res.status(429).json({
+        error: "Gemini API 免费额度或请求频率已达到限制。"
+      });
+    }
+
+    if (status === 401 || status === 403) {
+      return res.status(502).json({
+        error: "Gemini API Key 无效或没有调用权限，请检查配置。"
+      });
+    }
+
+    res.status(500).json({
+      error: "情绪分析暂时失败，请检查 Render 服务器日志。"
+    });
   }
 });
 
 const port = process.env.PORT || 3000;
-app.listen(port, () => console.log(`Emotion chat assistant listening on ${port}`));
+
+app.listen(port, () => {
+  console.log(`Emotion chat assistant listening on ${port}`);
+});
