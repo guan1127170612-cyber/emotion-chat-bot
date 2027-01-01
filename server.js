@@ -62,10 +62,65 @@ const SYSTEM_PROMPT = `
 `;
 
 const apiKey = process.env.GEMINI_API_KEY;
-
 const client = apiKey
   ? new GoogleGenAI({ apiKey })
   : null;
+
+const MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+
+const sleep = (ms) =>
+  new Promise(resolve => setTimeout(resolve, ms));
+
+function getStatus(err) {
+  return Number(
+    err?.status ||
+    err?.statusCode ||
+    err?.error?.code ||
+    0
+  );
+}
+
+async function generateWithRetry(contents) {
+  const maxAttempts = 3;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await client.models.generateContent({
+        model: MODEL,
+        contents,
+        config: {
+          systemInstruction: SYSTEM_PROMPT,
+          maxOutputTokens: 4096
+        }
+      });
+    } catch (err) {
+      const status = getStatus(err);
+
+      const retryable = [
+        500, 502, 503, 504
+      ].includes(status);
+
+      if (!retryable || attempt === maxAttempts) {
+        throw err;
+      }
+
+      const delay =
+        1000 * Math.pow(2, attempt - 1) +
+        Math.floor(Math.random() * 500);
+
+      console.warn("Gemini 临时错误，准备重试", {
+        attempt,
+        nextAttempt: attempt + 1,
+        status,
+        delay
+      });
+
+      await sleep(delay);
+    }
+  }
+
+  throw new Error("Gemini 请求失败");
+}
 
 app.post("/api/analyze", async (req, res) => {
   try {
@@ -77,7 +132,10 @@ app.post("/api/analyze", async (req, res) => {
 
     const { message, imageData, history } = req.body || {};
 
-    if ((!message || !String(message).trim()) && !imageData) {
+    if (
+      (!message || !String(message).trim()) &&
+      !imageData
+    ) {
       return res.status(400).json({
         error: "请粘贴聊天内容，或上传聊天截图。"
       });
@@ -120,34 +178,26 @@ ${String(message || "请识别截图中的聊天内容并分析。").slice(0, 10
       });
     }
 
-    const response = await client.models.generateContent({
-      model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
-      contents,
-      config: {
-        systemInstruction: SYSTEM_PROMPT,
-        maxOutputTokens: 4096
-      }
-    });
-
+    const response = await generateWithRetry(contents);
     const result = response.text || "";
 
     if (!result.trim()) {
       throw new Error("Gemini 返回了空内容");
     }
 
-    res.json({ result });
+    return res.json({ result });
 
   } catch (err) {
+    const status = getStatus(err);
+
     console.error("gemini_analysis_error", {
       message: err?.message || String(err),
-      status: err?.status || err?.statusCode
+      status
     });
-
-    const status = Number(err?.status || err?.statusCode);
 
     if (status === 429) {
       return res.status(429).json({
-        error: "Gemini API 免费额度或请求频率已达到限制。"
+        error: "Gemini API 请求过于频繁或额度不足，请稍后再试。"
       });
     }
 
@@ -157,8 +207,14 @@ ${String(message || "请识别截图中的聊天内容并分析。").slice(0, 10
       });
     }
 
-    res.status(500).json({
-      error: "情绪分析暂时失败，请检查 Render 服务器日志。"
+    if ([500, 502, 503, 504].includes(status)) {
+      return res.status(503).json({
+        error: "Gemini 服务暂时繁忙，自动重试后仍未成功，请稍后再试。"
+      });
+    }
+
+    return res.status(500).json({
+      error: "情绪分析失败，请检查服务器日志。"
     });
   }
 });
