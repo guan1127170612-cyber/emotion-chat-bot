@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f7f4ef">
+<title>情感聊天分析助手</title>
+<style>
+:root{--ink:#29251f;--muted:#82796e;--paper:#f7f4ef;--card:#fffdfa;--line:#e9e2d8;--accent:#7d5d45;--soft:#efe7dd}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:900px;margin:0 auto;padding:28px 18px 60px}.top{display:flex;align-items:center;gap:12px;margin:8px 0 28px}.mark{width:44px;height:44px;border-radius:14px;background:var(--soft);display:grid;place-items:center;font-size:22px}.brand{font-weight:750;font-size:19px}.sub{color:var(--muted);font-size:13px;margin-top:3px}
+.hero{padding:30px 28px;border:1px solid var(--line);border-radius:22px;background:linear-gradient(135deg,#fffdfa,#f1e9df);margin-bottom:18px}.eyebrow{font-size:12px;letter-spacing:1.5px;color:var(--accent);font-weight:700}.hero h1{font-size:clamp(25px,5vw,36px);margin:10px 0}.hero p{color:#71685e;line-height:1.7;margin:0}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:22px;margin-top:16px;box-shadow:0 8px 28px #4a35200a}.label{font-weight:700;margin-bottom:10px;display:block}.hint{font-size:13px;color:var(--muted);margin:7px 0 12px}
+textarea{width:100%;min-height:160px;resize:vertical;border:1px solid var(--line);border-radius:13px;padding:14px;font:inherit;line-height:1.65;background:#fff;color:var(--ink);outline:none}textarea:focus{border-color:#a88b72;box-shadow:0 0 0 3px #a88b721c}
+.upload{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}.file{font-size:13px;color:var(--muted)}input[type=file]{max-width:100%;font:inherit;font-size:13px}
+.actions{display:flex;gap:10px;align-items:center;margin-top:18px;flex-wrap:wrap}button{border:0;border-radius:12px;padding:13px 20px;font:inherit;font-weight:700;cursor:pointer}.primary{background:var(--accent);color:white}.primary:disabled{opacity:.55;cursor:wait}.secondary{background:var(--soft);color:var(--ink)}
+#status{font-size:13px;color:var(--muted)}.result{display:none;white-space:pre-wrap;line-height:1.85;font-size:15px}.result h2{font-size:18px}
+.foot{color:var(--muted);font-size:12px;text-align:center;margin:24px 0}.preview{max-width:180px;max-height:160px;border-radius:10px;display:none;border:1px solid var(--line)}
+@media(max-width:560px){.wrap{padding:18px 12px 40px}.hero{padding:24px 20px}.panel{padding:17px}.actions button{flex:1}}
+</style>
+</head>
+<body><main class="wrap">
+<header class="top"><div class="mark">💬</div><div><div class="brand">情感聊天分析助手</div><div class="sub">以《情感课程》为核心 · 自然、有分寸地表达</div></div></header>
+<section class="hero"><div class="eyebrow">CHAT INSIGHT</div><h1>看懂她的表达，<br>找到自然的回应。</h1><p>粘贴聊天记录或上传截图，分析情绪、意图、关系阶段，并获得三种可直接参考的回复方案。</p></section>
+<section class="panel">
+<label class="label" for="message">女生的聊天内容 / 完整聊天记录</label>
+<div class="hint">尽量保留前后文。可以写清楚谁说了什么，分析会更准确。</div>
+<textarea id="message" placeholder="例如：&#10;我：今天下班挺早的，准备去跑步&#10;她：你还挺自律的嘛&#10;我：……"></textarea>
+<div class="upload"><input id="image" type="file" accept="image/*"><span class="file">也可以上传聊天截图（单张）</span><img id="preview" class="preview" alt="截图预览"></div>
+<div class="actions"><button class="primary" id="go">开始分析</button><button class="secondary" id="clear">清空</button><span id="status"></span></div>
+</section>
+<section class="panel" id="outputPanel" style="display:none"><div class="label">分析结果</div><div class="result" id="result"></div><div class="actions"><button class="secondary" id="copy">复制分析结果</button></div></section>
+<div class="foot">请尊重对方意愿与边界。分析仅依据你提供的聊天内容，不代表对方真实想法。</div>
+</main>
+<script>
+const $=s=>document.querySelector(s);let imageData="";
+$("#image").addEventListener("change",e=>{const f=e.target.files[0];imageData="";$("#preview").style.display="none";if(!f)return;if(!f.type.startsWith("image/"))return;const r=new FileReader();r.onload=()=>{imageData=r.result;$("#preview").src=imageData;$("#preview").style.display="block"};r.readAsDataURL(f)});
+$("#clear").onclick=()=>{$("#message").value="";$("#image").value="";imageData="";$("#preview").style.display="none";$("#outputPanel").style.display="none";$("#status").textContent=""};
+$("#copy").onclick=async()=>{await navigator.clipboard.writeText($("#result").textContent);$("#status").textContent="已复制结果"};
+$("#go").onclick=async()=>{const message=$("#message").value.trim();if(!message&&!imageData){$("#status").textContent="请先粘贴内容或上传截图";return}
+$("#go").disabled=true;$("#status").textContent="正在分析，请稍候…";$("#outputPanel").style.display="none";
+try{const r=await fetch("/api/analyze",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message,imageData})});const data=await r.json();if(!r.ok)throw new Error(data.error||"请求失败");$("#result").textContent=data.result;$("#outputPanel").style.display="block";$("#status").textContent="分析完成";$("#outputPanel").scrollIntoView({behavior:"smooth",block:"start"})}
+catch(e){$("#status").textContent=e.message}finally{$("#go").disabled=false}};
+</script></body></html>
